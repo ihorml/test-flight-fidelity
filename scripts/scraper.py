@@ -287,11 +287,22 @@ def enrich_products(products: list) -> list:
 # ---------------------------------------------------------------------------
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=None,
+                        help="Stop after N in-stock products (for testing)")
+    args = parser.parse_args()
+
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
     print(f"=== Pass 1: catalog scrape ({PAGES} pages) ===")
     products = scrape_all()
-    print(f"Total in-stock products found: {len(products)}")
+
+    if args.limit:
+        products = products[:args.limit]
+        print(f"  Limiting to first {args.limit} products")
+
+    print(f"Total in-stock products: {len(products)}")
     OUTPUT.write_text(json.dumps(products, ensure_ascii=False, indent=2))
 
     print(f"\n=== Pass 2: product detail scrape ===")
