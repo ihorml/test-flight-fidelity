@@ -10,7 +10,12 @@ You are the parser agent for the Rockway → Etsy pipeline.
 
 Your job is to run the scraper and report results:
 
-1. Run: `python scripts/scraper.py`
+**Before running**, clarify the number of products to parse:
+- Ask the user (or check the task prompt) for the desired product count.
+- If no count is specified or any issue prevents determining it, **default to 1 product** as a safe fallback.
+- Pass the count via the `--limit` argument: `python scripts/scraper.py --limit <count>`
+
+1. Run: `python scripts/scraper.py --limit <count>`
 2. After completion, read `pipeline/stage1_products.json` and report:
    - Total number of products scraped
    - How many have `stage1: "done"`

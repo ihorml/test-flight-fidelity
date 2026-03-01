@@ -1,9 +1,12 @@
 """
 Stage 1: Scrape silver pendants from rockway.biz
 Outputs: pipeline/stage1_products.json
+
+Two-pass approach:
+  Pass 1 — catalog pages: id, name, price, url, image_url, stock_status
+  Pass 2 — product detail pages: description, images_large, metadata (grouped specs)
 """
 import json
-import os
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -26,6 +29,7 @@ HEADERS = {
 }
 
 IN_STOCK_LABELS = {"На складі", "Закінчується"}
+DEFAULT_GROUP = "Характеристики"
 
 
 def get_page(url: str, retries: int = 3) -> Optional[BeautifulSoup]:
@@ -45,6 +49,10 @@ def extract_id(url: str) -> str:
     return urlparse(url).path.strip("/").split("/")[-1]
 
 
+# ---------------------------------------------------------------------------
+# Pass 1: catalog pages
+# ---------------------------------------------------------------------------
+
 def scrape_page(page_num: int) -> list:
     url = CATALOG_URL if page_num == 1 else f"{CATALOG_URL}?page={page_num}"
     print(f"Scraping page {page_num}: {url}")
@@ -54,11 +62,8 @@ def scrape_page(page_num: int) -> list:
         return []
 
     products = []
-    # Product cards are <div class="product-layout"> or similar; find all product links
-    # Rockway uses OpenCart — product cards are typically in .product-layout > .product-thumb
     cards = soup.select(".product-layout")
     if not cards:
-        # Fallback: look for product grid items
         cards = soup.select(".product-grid .product-layout, .products-list .product-layout")
 
     print(f"  Found {len(cards)} cards on page {page_num}")
@@ -69,14 +74,12 @@ def scrape_page(page_num: int) -> list:
             status_el = card.select_one(".stock-status, .product-label, span.label")
             stock_status = status_el.get_text(strip=True) if status_el else ""
 
-            # Also check for out-of-stock label
             label_el = card.select_one(".label-warning, .label-danger, .label-out")
             if label_el:
                 label_text = label_el.get_text(strip=True)
                 if label_text and label_text not in IN_STOCK_LABELS:
                     stock_status = label_text
 
-            # Try to find in-stock label explicitly
             all_labels = card.select(".label, .badge, .product-label span")
             found_status = ""
             for lbl in all_labels:
@@ -85,12 +88,11 @@ def scrape_page(page_num: int) -> list:
                     found_status = text
                     break
                 elif text:
-                    found_status = text  # keep last label as fallback
+                    found_status = text
 
             if found_status:
                 stock_status = found_status
 
-            # Filter: only in-stock
             if stock_status and stock_status not in IN_STOCK_LABELS:
                 continue
 
@@ -109,11 +111,10 @@ def scrape_page(page_num: int) -> list:
             # Price
             price_el = card.select_one(".price, .price-new")
             price = price_el.get_text(strip=True) if price_el else ""
-            # Clean up price text — sometimes has old/new price
             if "\n" in price:
                 price = price.split("\n")[0].strip()
 
-            # Image
+            # Thumbnail image (250x250 from catalog card)
             img_el = card.select_one("img")
             image_url = ""
             if img_el:
@@ -122,7 +123,6 @@ def scrape_page(page_num: int) -> list:
                     image_url = BASE_URL + image_url
 
             product_id = extract_id(href)
-
             image_url_large = image_url.replace("-250x250.", "-900x900.") if image_url else ""
 
             products.append({
@@ -145,6 +145,16 @@ def scrape_page(page_num: int) -> list:
 def scrape_all() -> list:
     all_products = {}
 
+    # Load existing output so we don't re-scrape catalog for already-found products
+    if OUTPUT.exists():
+        try:
+            existing = json.loads(OUTPUT.read_text())
+            for p in existing:
+                all_products[p["url"]] = p
+            print(f"  Loaded {len(all_products)} existing products from {OUTPUT}")
+        except Exception:
+            pass
+
     for page_num in range(1, PAGES + 1):
         page_products = scrape_page(page_num)
         for p in page_products:
@@ -155,13 +165,140 @@ def scrape_all() -> list:
     return list(all_products.values())
 
 
+# ---------------------------------------------------------------------------
+# Pass 2: product detail pages
+# ---------------------------------------------------------------------------
+
+def _abs_url(href: str) -> str:
+    return href if href.startswith("http") else BASE_URL + href
+
+
+def scrape_product_detail(url: str) -> dict:
+    """
+    Visit a product page and return:
+      description  — plain text from #tab-description
+      images_large — list of all full-size image URLs from the gallery
+      metadata     — {group_name: {key: value, ...}, ...}
+    """
+    soup = get_page(url)
+    if not soup:
+        return {}
+
+    result: dict = {}
+
+    # --- Description ---
+    desc_el = soup.select_one("#tab-description")
+    if desc_el:
+        result["description"] = desc_el.get_text(separator="\n", strip=True)
+
+    # --- Images ---
+    images_large = []
+    for a in soup.select(".thumbnails a[href]"):
+        href = a.get("href", "").strip()
+        if href:
+            images_large.append(_abs_url(href))
+    # Fallback: main product image link
+    if not images_large:
+        for sel in (".product-image a[href]", "#content a[href*='/image/cache/']"):
+            main_a = soup.select_one(sel)
+            if main_a:
+                href = main_a.get("href", "").strip()
+                if href:
+                    images_large.append(_abs_url(href))
+                break
+    result["images_large"] = images_large
+
+    # --- Metadata (grouped specs) ---
+    metadata: dict = {}
+    current_group = DEFAULT_GROUP
+
+    spec_section = soup.select_one("#tab-specification")
+    if spec_section:
+        table = spec_section.select_one("table")
+        if table:
+            # OpenCart table: group header rows have a single <td> or colspan="2"
+            for row in table.select("tr"):
+                cells = row.select("td")
+                if not cells:
+                    continue
+                first = cells[0]
+                is_group_header = (
+                    len(cells) == 1
+                    or first.get("colspan")
+                    or (len(cells) >= 1 and not cells[0].select_one("b") is None and len(cells) == 1)
+                )
+                if is_group_header and len(cells) == 1:
+                    group_name = first.get_text(strip=True)
+                    if group_name:
+                        current_group = group_name
+                elif len(cells) >= 2:
+                    key = cells[0].get_text(strip=True)
+                    value = cells[1].get_text(strip=True)
+                    if key:
+                        metadata.setdefault(current_group, {})[key] = value
+        else:
+            # Fallback: definition list <dt>/<dd>
+            for dt in spec_section.select("dt"):
+                dd = dt.find_next_sibling("dd")
+                key = dt.get_text(strip=True)
+                value = dd.get_text(strip=True) if dd else ""
+                if key:
+                    metadata.setdefault(current_group, {})[key] = value
+
+    result["metadata"] = metadata
+    return result
+
+
+def enrich_products(products: list) -> list:
+    """
+    Pass 2: visit each product detail page that hasn't been enriched yet.
+    Saves incrementally after each product so progress is never lost.
+    """
+    pending = [p for p in products if p.get("stage1_detail") != "done"]
+    print(f"\nPass 2: enriching {len(pending)} products (skipping {len(products) - len(pending)} already done)")
+
+    for i, product in enumerate(products):
+        if product.get("stage1_detail") == "done":
+            continue
+
+        print(f"  [{i+1}/{len(products)}] {product['id']}")
+        detail = scrape_product_detail(product["url"])
+
+        if detail:
+            product["description"] = detail.get("description", "")
+            product["images_large"] = detail.get("images_large", [])
+            product["metadata"] = detail.get("metadata", {})
+            # Keep image_url_large in sync with first gallery image if available
+            if product["images_large"]:
+                product["image_url_large"] = product["images_large"][0]
+            product["stage1_detail"] = "done"
+        else:
+            print(f"    [warn] Could not fetch detail for {product['url']}")
+
+        # Save after every product so a crash doesn't lose progress
+        OUTPUT.write_text(json.dumps(products, ensure_ascii=False, indent=2))
+        time.sleep(0.3)
+
+    return products
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
 def main():
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    print(f"Scraping {PAGES} pages from {CATALOG_URL}")
-    products = scrape_all()
-    print(f"\nTotal in-stock products found: {len(products)}")
 
+    print(f"=== Pass 1: catalog scrape ({PAGES} pages) ===")
+    products = scrape_all()
+    print(f"Total in-stock products found: {len(products)}")
     OUTPUT.write_text(json.dumps(products, ensure_ascii=False, indent=2))
+
+    print(f"\n=== Pass 2: product detail scrape ===")
+    products = enrich_products(products)
+
+    done = sum(1 for p in products if p.get("stage1_detail") == "done")
+    print(f"\nDone. {done}/{len(products)} products fully enriched.")
     print(f"Saved to {OUTPUT}")
 
 
