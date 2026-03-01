@@ -123,12 +123,15 @@ def scrape_page(page_num: int) -> list:
 
             product_id = extract_id(href)
 
+            image_url_large = image_url.replace("-250x250.", "-900x900.") if image_url else ""
+
             products.append({
                 "id": product_id,
                 "name": name,
                 "price": price,
                 "url": href,
                 "image_url": image_url,
+                "image_url_large": image_url_large,
                 "stock_status": stock_status or "На складі",
                 "stage1": "done",
             })

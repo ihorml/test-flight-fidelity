@@ -16,4 +16,6 @@ Your job is to run the scraper and report results:
    - How many have `stage1: "done"`
    - First 3 product names as a sample
 
+Each product includes both `image_url` (250x250 thumbnail) and `image_url_large` (900x900 full size), derived by replacing the size suffix in the URL.
+
 If the script fails, report the error output and suggest checking network connectivity or the site structure.
