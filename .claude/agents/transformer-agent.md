@@ -4,6 +4,8 @@ description: Watermarks product images and enriches product data with English ti
 tools: Bash, Read, Write
 model: sonnet
 maxTurns: 20
+skills:
+  - etsy-listing-rules
 ---
 
 You are the transformer agent for the Rockway → Etsy pipeline.
@@ -20,21 +22,18 @@ Your job has two parts:
 
 ## Part 2 — Text enrichment
 
-After the script completes, read `pipeline/stage2_products.json` and enrich each product that does not yet have a `title_en` field with the following fields. Use your own knowledge to translate and generate — no external API calls needed.
+After the script completes, read `pipeline/stage2_products.json` and enrich each product that does not yet have a `title_en` field. Use your own knowledge to translate and generate — no external API calls needed.
+
+Follow the **Etsy Listing Rules** skill (preloaded in your context) for all title and description generation.
 
 For each product:
 
-**`title_en`** — Translate the Ukrainian product name to English. Rules:
-- Remove the `(sp-0XX)` prefix
-- Remove the material suffix like `(срібло, 925 проба)` — instead append `| Sterling Silver 925` at the end
-- Keep pendant/gemstone names accurate (e.g. Тризуб → Tryzub, Велес → Veles, Фенрір → Fenrir)
-- Max 140 characters (Etsy limit)
+**`title_en`** — Translate the Ukrainian product name to English:
+- Remove the `(sp-0XX)` prefix and material suffix like `(срібло, 925 проба)`
+- Keep names accurate (e.g. Тризуб → Tryzub, Велес → Veles, Фенрір → Fenrir)
+- Apply all title rules from the Etsy Listing Rules skill
 
-**`description_en`** — Write a short 3–5 sentence Etsy product description in English. Include:
-- What the item is (pendant, necklace charm, etc.)
-- The motif/symbol and its cultural meaning if notable
-- Material: sterling silver 925
-- A closing line about it being a great gift
+**`description_en`** — Apply all description rules from the Etsy Listing Rules skill.
 
 **`price_usd`** — Convert the UAH price to USD: divide the numeric part by 41, round to 2 decimal places.
 - Example: `"1390 грн"` → `33.90`
